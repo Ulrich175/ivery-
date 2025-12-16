@@ -277,15 +277,15 @@ async def capture_paypal_order(order_id: str) -> dict:
         
         return response.json()
 
-async def refund_paypal_payment(capture_id: str, amount: Optional[float] = None, currency: str = "EUR") -> dict:
-    """Rembourser un paiement PayPal"""
+async def refund_paypal_payment(capture_id: str, amount: Optional[float] = None, currency: str = "USD") -> dict:
+    """Rembourser un paiement PayPal (en USD)"""
     access_token = await get_paypal_access_token()
     
     refund_data = {}
     if amount:
         refund_data["amount"] = {
             "value": f"{amount:.2f}",
-            "currency_code": currency
+            "currency_code": "USD"  # Toujours en USD pour PayPal
         }
     
     async with httpx.AsyncClient() as client:
