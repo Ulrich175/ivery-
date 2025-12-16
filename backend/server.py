@@ -1,15 +1,19 @@
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException, BackgroundTasks
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
+from pydantic import BaseModel, Field, ConfigDict, EmailStr
+from typing import List, Optional
 import uuid
-from datetime import datetime, timezone
-
+from datetime import datetime, timezone, timedelta
+import httpx
+import smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+import json
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -17,54 +21,654 @@ load_dotenv(ROOT_DIR / '.env')
 # MongoDB connection
 mongo_url = os.environ['MONGO_URL']
 client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+db = client[os.environ.get('DB_NAME', 'cim_payment_db')]
 
-# Create the main app without a prefix
-app = FastAPI()
+# PayPal Configuration
+PAYPAL_CLIENT_ID = os.environ.get('PAYPAL_CLIENT_ID')
+PAYPAL_CLIENT_SECRET = os.environ.get('PAYPAL_CLIENT_SECRET')
+PAYPAL_MODE = os.environ.get('PAYPAL_MODE', 'live')
+PAYPAL_API_BASE = "https://api-m.paypal.com" if PAYPAL_MODE == "live" else "https://api-m.sandbox.paypal.com"
+
+# SMTP Configuration
+SMTP_HOST = os.environ.get('SMTP_HOST', 'smtp.gmail.com')
+SMTP_PORT = int(os.environ.get('SMTP_PORT', 587))
+SMTP_USER = os.environ.get('SMTP_USER')
+SMTP_PASSWORD = os.environ.get('SMTP_PASSWORD')
+SMTP_FROM_EMAIL = os.environ.get('SMTP_FROM_EMAIL')
+SMTP_FROM_NAME = os.environ.get('SMTP_FROM_NAME', 'Chronopost Payment')
+ADMIN_REPORT_EMAIL = os.environ.get('ADMIN_REPORT_EMAIL')
+MERCHANT_NAME = os.environ.get('MERCHANT_NAME', 'Chronopost')
+
+# Create the main app
+app = FastAPI(title="CIM Payment Portal", version="1.0.0")
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
 
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
+# ===================== MODELS =====================
+
+class PaymentCreate(BaseModel):
+    amount: float = Field(..., gt=0, description="Montant du paiement")
+    currency: str = Field(default="EUR", description="Devise")
+    description: str = Field(..., description="Description du paiement")
+    customer_email: EmailStr = Field(..., description="Email du client")
+    customer_name: str = Field(..., description="Nom du client")
+    return_url: str = Field(..., description="URL de retour après paiement")
+    cancel_url: str = Field(..., description="URL d'annulation")
+
+class Transaction(BaseModel):
+    model_config = ConfigDict(extra="ignore")
     
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    paypal_order_id: Optional[str] = None
+    amount: float
+    currency: str = "EUR"
+    description: str
+    customer_email: str
+    customer_name: str
+    status: str = "pending"  # pending, completed, failed, refunded
+    payment_method: str = "card"
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    paypal_capture_id: Optional[str] = None
+    error_message: Optional[str] = None
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
+class RefundRequest(BaseModel):
+    transaction_id: str
+    amount: Optional[float] = None  # Si None, remboursement total
+    reason: Optional[str] = None
 
-# Add your routes to the router instead of directly to app
+class DashboardStats(BaseModel):
+    total_transactions: int
+    total_revenue: float
+    successful_transactions: int
+    failed_transactions: int
+    pending_transactions: int
+    refunded_transactions: int
+    today_revenue: float
+    today_transactions: int
+
+# ===================== PAYPAL FUNCTIONS =====================
+
+async def get_paypal_access_token() -> str:
+    """Obtenir un token d'accès PayPal"""
+    async with httpx.AsyncClient() as client:
+        response = await client.post(
+            f"{PAYPAL_API_BASE}/v1/oauth2/token",
+            auth=(PAYPAL_CLIENT_ID, PAYPAL_CLIENT_SECRET),
+            data={"grant_type": "client_credentials"},
+            headers={"Content-Type": "application/x-www-form-urlencoded"}
+        )
+        if response.status_code != 200:
+            logger.error(f"PayPal auth error: {response.text}")
+            raise HTTPException(status_code=500, detail="Erreur d'authentification PayPal")
+        return response.json()["access_token"]
+
+async def create_paypal_order(payment: PaymentCreate, transaction_id: str) -> dict:
+    """Créer une commande PayPal pour paiement par carte"""
+    access_token = await get_paypal_access_token()
+    
+    order_data = {
+        "intent": "CAPTURE",
+        "purchase_units": [{
+            "reference_id": transaction_id,
+            "description": payment.description,
+            "amount": {
+                "currency_code": payment.currency,
+                "value": f"{payment.amount:.2f}"
+            }
+        }],
+        "payment_source": {
+            "paypal": {
+                "experience_context": {
+                    "payment_method_preference": "IMMEDIATE_PAYMENT_REQUIRED",
+                    "brand_name": MERCHANT_NAME,
+                    "locale": "fr-FR",
+                    "landing_page": "GUEST_CHECKOUT",
+                    "user_action": "PAY_NOW",
+                    "return_url": payment.return_url,
+                    "cancel_url": payment.cancel_url
+                }
+            }
+        }
+    }
+    
+    async with httpx.AsyncClient() as client:
+        response = await client.post(
+            f"{PAYPAL_API_BASE}/v2/checkout/orders",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+                "Prefer": "return=representation"
+            },
+            json=order_data
+        )
+        
+        if response.status_code not in [200, 201]:
+            logger.error(f"PayPal order creation error: {response.text}")
+            raise HTTPException(status_code=500, detail=f"Erreur création commande PayPal: {response.text}")
+        
+        return response.json()
+
+async def capture_paypal_order(order_id: str) -> dict:
+    """Capturer le paiement d'une commande PayPal"""
+    access_token = await get_paypal_access_token()
+    
+    async with httpx.AsyncClient() as client:
+        response = await client.post(
+            f"{PAYPAL_API_BASE}/v2/checkout/orders/{order_id}/capture",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json"
+            }
+        )
+        
+        if response.status_code not in [200, 201]:
+            logger.error(f"PayPal capture error: {response.text}")
+            raise HTTPException(status_code=500, detail=f"Erreur capture paiement: {response.text}")
+        
+        return response.json()
+
+async def refund_paypal_payment(capture_id: str, amount: Optional[float] = None, currency: str = "EUR") -> dict:
+    """Rembourser un paiement PayPal"""
+    access_token = await get_paypal_access_token()
+    
+    refund_data = {}
+    if amount:
+        refund_data["amount"] = {
+            "value": f"{amount:.2f}",
+            "currency_code": currency
+        }
+    
+    async with httpx.AsyncClient() as client:
+        response = await client.post(
+            f"{PAYPAL_API_BASE}/v2/payments/captures/{capture_id}/refund",
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json"
+            },
+            json=refund_data if refund_data else None
+        )
+        
+        if response.status_code not in [200, 201]:
+            logger.error(f"PayPal refund error: {response.text}")
+            raise HTTPException(status_code=500, detail=f"Erreur remboursement: {response.text}")
+        
+        return response.json()
+
+# ===================== EMAIL FUNCTIONS =====================
+
+def send_email(to_email: str, subject: str, html_content: str):
+    """Envoyer un email via SMTP Gmail"""
+    try:
+        msg = MIMEMultipart('alternative')
+        msg['Subject'] = subject
+        msg['From'] = f"{SMTP_FROM_NAME} <{SMTP_FROM_EMAIL}>"
+        msg['To'] = to_email
+        
+        html_part = MIMEText(html_content, 'html')
+        msg.attach(html_part)
+        
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
+            server.starttls()
+            server.login(SMTP_USER, SMTP_PASSWORD)
+            server.sendmail(SMTP_FROM_EMAIL, to_email, msg.as_string())
+        
+        logger.info(f"Email envoyé à {to_email}")
+        return True
+    except Exception as e:
+        logger.error(f"Erreur envoi email: {str(e)}")
+        return False
+
+def send_customer_notification(transaction: dict):
+    """Envoyer notification au client"""
+    status_text = {
+        "completed": "✅ Paiement réussi",
+        "failed": "❌ Paiement échoué",
+        "refunded": "🔄 Remboursement effectué",
+        "pending": "⏳ Paiement en attente"
+    }.get(transaction['status'], transaction['status'])
+    
+    html_content = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <style>
+            body {{ font-family: Arial, sans-serif; margin: 0; padding: 20px; background: #f5f5f5; }}
+            .container {{ max-width: 600px; margin: 0 auto; background: white; border-radius: 10px; padding: 30px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }}
+            .header {{ text-align: center; border-bottom: 2px solid #0070ba; padding-bottom: 20px; margin-bottom: 20px; }}
+            .logo {{ font-size: 28px; font-weight: bold; color: #0070ba; }}
+            .status {{ font-size: 24px; margin: 20px 0; }}
+            .details {{ background: #f8f9fa; padding: 20px; border-radius: 8px; margin: 20px 0; }}
+            .detail-row {{ display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #eee; }}
+            .detail-row:last-child {{ border-bottom: none; }}
+            .amount {{ font-size: 32px; color: #0070ba; font-weight: bold; text-align: center; margin: 20px 0; }}
+            .footer {{ text-align: center; color: #666; font-size: 12px; margin-top: 30px; }}
+        </style>
+    </head>
+    <body>
+        <div class="container">
+            <div class="header">
+                <div class="logo">{MERCHANT_NAME}</div>
+                <p>Notification de transaction</p>
+            </div>
+            
+            <div class="status">{status_text}</div>
+            
+            <div class="amount">{transaction['amount']:.2f} {transaction['currency']}</div>
+            
+            <div class="details">
+                <div class="detail-row">
+                    <span><strong>Référence:</strong></span>
+                    <span>{transaction['id'][:8].upper()}</span>
+                </div>
+                <div class="detail-row">
+                    <span><strong>Description:</strong></span>
+                    <span>{transaction['description']}</span>
+                </div>
+                <div class="detail-row">
+                    <span><strong>Date:</strong></span>
+                    <span>{transaction.get('created_at', 'N/A')}</span>
+                </div>
+            </div>
+            
+            <div class="footer">
+                <p>Merci de votre confiance.</p>
+                <p>{MERCHANT_NAME} - Portail de Paiement Sécurisé</p>
+            </div>
+        </div>
+    </body>
+    </html>
+    """
+    
+    subject = f"{MERCHANT_NAME} - {status_text} - Réf: {transaction['id'][:8].upper()}"
+    send_email(transaction['customer_email'], subject, html_content)
+
+def send_admin_report(transaction: dict):
+    """Envoyer rapport à l'administrateur"""
+    status_emoji = {
+        "completed": "✅",
+        "failed": "❌",
+        "refunded": "🔄",
+        "pending": "⏳"
+    }.get(transaction['status'], "📋")
+    
+    html_content = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <style>
+            body {{ font-family: Arial, sans-serif; margin: 0; padding: 20px; background: #f5f5f5; }}
+            .container {{ max-width: 600px; margin: 0 auto; background: white; border-radius: 10px; padding: 30px; }}
+            .header {{ background: linear-gradient(135deg, #0070ba, #003087); color: white; padding: 20px; border-radius: 10px 10px 0 0; margin: -30px -30px 20px -30px; }}
+            .badge {{ display: inline-block; padding: 5px 15px; border-radius: 20px; font-size: 14px; }}
+            .badge-completed {{ background: #28a745; color: white; }}
+            .badge-failed {{ background: #dc3545; color: white; }}
+            .badge-pending {{ background: #ffc107; color: black; }}
+            .badge-refunded {{ background: #6c757d; color: white; }}
+            table {{ width: 100%; border-collapse: collapse; margin: 20px 0; }}
+            th, td {{ padding: 12px; text-align: left; border-bottom: 1px solid #ddd; }}
+            th {{ background: #f8f9fa; font-weight: bold; }}
+            .amount {{ font-size: 28px; color: #0070ba; font-weight: bold; }}
+        </style>
+    </head>
+    <body>
+        <div class="container">
+            <div class="header">
+                <h2>{status_emoji} Rapport de Transaction</h2>
+                <p>Nouvelle activité sur le portail de paiement</p>
+            </div>
+            
+            <p class="amount">{transaction['amount']:.2f} {transaction['currency']}</p>
+            
+            <span class="badge badge-{transaction['status']}">{transaction['status'].upper()}</span>
+            
+            <table>
+                <tr><th>ID Transaction</th><td>{transaction['id']}</td></tr>
+                <tr><th>PayPal Order ID</th><td>{transaction.get('paypal_order_id', 'N/A')}</td></tr>
+                <tr><th>Client</th><td>{transaction['customer_name']}</td></tr>
+                <tr><th>Email Client</th><td>{transaction['customer_email']}</td></tr>
+                <tr><th>Description</th><td>{transaction['description']}</td></tr>
+                <tr><th>Méthode</th><td>{transaction.get('payment_method', 'card')}</td></tr>
+                <tr><th>Date</th><td>{transaction.get('created_at', 'N/A')}</td></tr>
+            </table>
+            
+            <p style="color: #666; font-size: 12px; text-align: center;">
+                Ce rapport est généré automatiquement par le système de paiement {MERCHANT_NAME}
+            </p>
+        </div>
+    </body>
+    </html>
+    """
+    
+    subject = f"[{MERCHANT_NAME}] {status_emoji} Transaction {transaction['status'].upper()} - {transaction['amount']:.2f} {transaction['currency']}"
+    send_email(ADMIN_REPORT_EMAIL, subject, html_content)
+
+# ===================== API ROUTES =====================
+
 @api_router.get("/")
 async def root():
-    return {"message": "Hello World"}
+    return {"message": "CIM Payment Portal API", "version": "1.0.0", "merchant": MERCHANT_NAME}
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
+@api_router.get("/health")
+async def health_check():
+    return {"status": "healthy", "paypal_mode": PAYPAL_MODE}
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
+# === PAYMENT ROUTES ===
+
+@api_router.post("/payments/create")
+async def create_payment(payment: PaymentCreate, background_tasks: BackgroundTasks):
+    """Créer un nouveau paiement et obtenir le lien PayPal"""
+    try:
+        # Créer la transaction en base
+        transaction_id = str(uuid.uuid4())
+        transaction = Transaction(
+            id=transaction_id,
+            amount=payment.amount,
+            currency=payment.currency,
+            description=payment.description,
+            customer_email=payment.customer_email,
+            customer_name=payment.customer_name,
+            status="pending"
+        )
+        
+        # Créer la commande PayPal
+        paypal_order = await create_paypal_order(payment, transaction_id)
+        transaction.paypal_order_id = paypal_order["id"]
+        
+        # Sauvegarder en base
+        doc = transaction.model_dump()
+        doc['created_at'] = doc['created_at'].isoformat()
+        doc['updated_at'] = doc['updated_at'].isoformat()
+        await db.transactions.insert_one(doc)
+        
+        # Trouver le lien d'approbation
+        approval_url = None
+        for link in paypal_order.get("links", []):
+            if link["rel"] == "payer-action":
+                approval_url = link["href"]
+                break
+            elif link["rel"] == "approve":
+                approval_url = link["href"]
+                break
+        
+        logger.info(f"Payment created: {transaction_id}, PayPal Order: {paypal_order['id']}")
+        
+        return {
+            "success": True,
+            "transaction_id": transaction_id,
+            "paypal_order_id": paypal_order["id"],
+            "approval_url": approval_url,
+            "status": "pending"
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error creating payment: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@api_router.post("/payments/capture/{order_id}")
+async def capture_payment(order_id: str, background_tasks: BackgroundTasks):
+    """Capturer un paiement après approbation"""
+    try:
+        # Trouver la transaction
+        transaction = await db.transactions.find_one({"paypal_order_id": order_id})
+        if not transaction:
+            raise HTTPException(status_code=404, detail="Transaction non trouvée")
+        
+        # Capturer le paiement
+        capture_result = await capture_paypal_order(order_id)
+        
+        # Mettre à jour la transaction
+        status = capture_result.get("status", "").upper()
+        capture_id = None
+        
+        if status == "COMPLETED":
+            # Extraire le capture ID
+            purchases = capture_result.get("purchase_units", [])
+            if purchases:
+                captures = purchases[0].get("payments", {}).get("captures", [])
+                if captures:
+                    capture_id = captures[0].get("id")
+            
+            await db.transactions.update_one(
+                {"paypal_order_id": order_id},
+                {"$set": {
+                    "status": "completed",
+                    "paypal_capture_id": capture_id,
+                    "updated_at": datetime.now(timezone.utc).isoformat()
+                }}
+            )
+            
+            # Récupérer la transaction mise à jour
+            transaction = await db.transactions.find_one({"paypal_order_id": order_id})
+            
+            # Envoyer les notifications en arrière-plan
+            background_tasks.add_task(send_customer_notification, transaction)
+            background_tasks.add_task(send_admin_report, transaction)
+            
+            logger.info(f"Payment captured successfully: {order_id}")
+            
+            return {
+                "success": True,
+                "status": "completed",
+                "transaction_id": transaction["id"],
+                "capture_id": capture_id
+            }
+        else:
+            await db.transactions.update_one(
+                {"paypal_order_id": order_id},
+                {"$set": {
+                    "status": "failed",
+                    "error_message": f"PayPal status: {status}",
+                    "updated_at": datetime.now(timezone.utc).isoformat()
+                }}
+            )
+            
+            transaction = await db.transactions.find_one({"paypal_order_id": order_id})
+            background_tasks.add_task(send_admin_report, transaction)
+            
+            return {
+                "success": False,
+                "status": "failed",
+                "message": f"Paiement non complété: {status}"
+            }
+            
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error capturing payment: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@api_router.get("/payments/verify/{order_id}")
+async def verify_payment(order_id: str):
+    """Vérifier le statut d'un paiement"""
+    transaction = await db.transactions.find_one({"paypal_order_id": order_id}, {"_id": 0})
+    if not transaction:
+        raise HTTPException(status_code=404, detail="Transaction non trouvée")
     
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
+    return {
+        "transaction_id": transaction["id"],
+        "status": transaction["status"],
+        "amount": transaction["amount"],
+        "currency": transaction["currency"]
+    }
+
+@api_router.post("/payments/refund")
+async def refund_payment(refund_request: RefundRequest, background_tasks: BackgroundTasks):
+    """Rembourser un paiement"""
+    try:
+        transaction = await db.transactions.find_one({"id": refund_request.transaction_id})
+        if not transaction:
+            raise HTTPException(status_code=404, detail="Transaction non trouvée")
+        
+        if transaction["status"] != "completed":
+            raise HTTPException(status_code=400, detail="Seules les transactions complétées peuvent être remboursées")
+        
+        if not transaction.get("paypal_capture_id"):
+            raise HTTPException(status_code=400, detail="Capture ID manquant")
+        
+        # Effectuer le remboursement
+        refund_result = await refund_paypal_payment(
+            transaction["paypal_capture_id"],
+            refund_request.amount,
+            transaction["currency"]
+        )
+        
+        # Mettre à jour la transaction
+        await db.transactions.update_one(
+            {"id": refund_request.transaction_id},
+            {"$set": {
+                "status": "refunded",
+                "updated_at": datetime.now(timezone.utc).isoformat()
+            }}
+        )
+        
+        transaction = await db.transactions.find_one({"id": refund_request.transaction_id})
+        
+        # Notifications
+        background_tasks.add_task(send_customer_notification, transaction)
+        background_tasks.add_task(send_admin_report, transaction)
+        
+        logger.info(f"Payment refunded: {refund_request.transaction_id}")
+        
+        return {
+            "success": True,
+            "status": "refunded",
+            "refund_id": refund_result.get("id")
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error refunding payment: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# === TRANSACTION ROUTES ===
+
+@api_router.get("/transactions")
+async def get_transactions(
+    status: Optional[str] = None,
+    limit: int = 50,
+    skip: int = 0
+):
+    """Récupérer la liste des transactions"""
+    query = {}
+    if status:
+        query["status"] = status
     
-    return status_checks
+    transactions = await db.transactions.find(query, {"_id": 0}).sort("created_at", -1).skip(skip).limit(limit).to_list(limit)
+    total = await db.transactions.count_documents(query)
+    
+    return {
+        "transactions": transactions,
+        "total": total,
+        "limit": limit,
+        "skip": skip
+    }
+
+@api_router.get("/transactions/{transaction_id}")
+async def get_transaction(transaction_id: str):
+    """Récupérer une transaction spécifique"""
+    transaction = await db.transactions.find_one({"id": transaction_id}, {"_id": 0})
+    if not transaction:
+        raise HTTPException(status_code=404, detail="Transaction non trouvée")
+    return transaction
+
+# === DASHBOARD ROUTES ===
+
+@api_router.get("/dashboard/stats", response_model=DashboardStats)
+async def get_dashboard_stats():
+    """Récupérer les statistiques du dashboard"""
+    
+    # Stats globales
+    total = await db.transactions.count_documents({})
+    completed = await db.transactions.count_documents({"status": "completed"})
+    failed = await db.transactions.count_documents({"status": "failed"})
+    pending = await db.transactions.count_documents({"status": "pending"})
+    refunded = await db.transactions.count_documents({"status": "refunded"})
+    
+    # Calcul du revenu total
+    pipeline = [
+        {"$match": {"status": "completed"}},
+        {"$group": {"_id": None, "total": {"$sum": "$amount"}}}
+    ]
+    revenue_result = await db.transactions.aggregate(pipeline).to_list(1)
+    total_revenue = revenue_result[0]["total"] if revenue_result else 0
+    
+    # Stats du jour
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    today_query = {"created_at": {"$gte": today_start.isoformat()}}
+    
+    today_transactions = await db.transactions.count_documents(today_query)
+    
+    today_revenue_pipeline = [
+        {"$match": {"status": "completed", "created_at": {"$gte": today_start.isoformat()}}},
+        {"$group": {"_id": None, "total": {"$sum": "$amount"}}}
+    ]
+    today_revenue_result = await db.transactions.aggregate(today_revenue_pipeline).to_list(1)
+    today_revenue = today_revenue_result[0]["total"] if today_revenue_result else 0
+    
+    return DashboardStats(
+        total_transactions=total,
+        total_revenue=total_revenue,
+        successful_transactions=completed,
+        failed_transactions=failed,
+        pending_transactions=pending,
+        refunded_transactions=refunded,
+        today_revenue=today_revenue,
+        today_transactions=today_transactions
+    )
+
+@api_router.get("/dashboard/chart-data")
+async def get_chart_data(days: int = 7):
+    """Récupérer les données pour les graphiques"""
+    end_date = datetime.now(timezone.utc)
+    start_date = end_date - timedelta(days=days)
+    
+    pipeline = [
+        {"$match": {
+            "created_at": {"$gte": start_date.isoformat()},
+            "status": "completed"
+        }},
+        {"$addFields": {
+            "date": {"$substr": ["$created_at", 0, 10]}
+        }},
+        {"$group": {
+            "_id": "$date",
+            "revenue": {"$sum": "$amount"},
+            "count": {"$sum": 1}
+        }},
+        {"$sort": {"_id": 1}}
+    ]
+    
+    results = await db.transactions.aggregate(pipeline).to_list(100)
+    
+    return {
+        "labels": [r["_id"] for r in results],
+        "revenue": [r["revenue"] for r in results],
+        "transactions": [r["count"] for r in results]
+    }
+
+# === CONFIG ROUTE ===
+
+@api_router.get("/config")
+async def get_config():
+    """Récupérer la configuration publique"""
+    return {
+        "merchant_name": MERCHANT_NAME,
+        "paypal_client_id": PAYPAL_CLIENT_ID,
+        "paypal_mode": PAYPAL_MODE,
+        "currency": "EUR"
+    }
 
 # Include the router in the main app
 app.include_router(api_router)
@@ -76,13 +680,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():
