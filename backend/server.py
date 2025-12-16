@@ -31,6 +31,10 @@ PAYPAL_CLIENT_SECRET = os.environ.get('PAYPAL_CLIENT_SECRET')
 PAYPAL_MODE = os.environ.get('PAYPAL_MODE', 'live')
 PAYPAL_API_BASE = "https://api-m.paypal.com" if PAYPAL_MODE == "live" else "https://api-m.sandbox.paypal.com"
 
+# Currency Configuration - Mauritian Rupee
+DEFAULT_CURRENCY = "MUR"
+PAYMENT_LINK_SECRET = os.environ.get('PAYMENT_LINK_SECRET', secrets.token_hex(32))
+
 # SMTP Configuration
 SMTP_HOST = os.environ.get('SMTP_HOST', 'smtp.gmail.com')
 SMTP_PORT = int(os.environ.get('SMTP_PORT', 587))
