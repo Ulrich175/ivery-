@@ -767,16 +767,117 @@ async def get_chart_data(days: int = 7):
         "transactions": [r["count"] for r in results]
     }
 
+# === PAYMENT LINKS ROUTES ===
+
+@api_router.post("/payment-links/create")
+async def create_payment_link(link_data: PaymentLinkCreate):
+    """Créer un lien de paiement sécurisé"""
+    try:
+        # Convertir MUR en USD
+        conversion = await convert_currency(link_data.amount, "MUR", "USD")
+        
+        # Créer le lien
+        payment_link = PaymentLink(
+            amount=link_data.amount,
+            amount_usd=conversion["converted_amount"],
+            description=link_data.description,
+            customer_email=link_data.customer_email,
+            customer_name=link_data.customer_name,
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=link_data.expires_in_hours)
+        )
+        
+        # Sauvegarder en base
+        doc = payment_link.model_dump()
+        doc['created_at'] = doc['created_at'].isoformat()
+        doc['expires_at'] = doc['expires_at'].isoformat()
+        if doc['used_at']:
+            doc['used_at'] = doc['used_at'].isoformat()
+        await db.payment_links.insert_one(doc)
+        
+        logger.info(f"Payment link created: {payment_link.id}, Token: {payment_link.token[:8]}...")
+        
+        return {
+            "success": True,
+            "link_id": payment_link.id,
+            "token": payment_link.token,
+            "amount_mur": payment_link.amount,
+            "amount_usd": payment_link.amount_usd,
+            "expires_at": doc['expires_at'],
+            "payment_url": f"/pay/{payment_link.token}"
+        }
+        
+    except Exception as e:
+        logger.error(f"Error creating payment link: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+@api_router.get("/payment-links")
+async def get_payment_links(status: Optional[str] = None, limit: int = 50):
+    """Récupérer la liste des liens de paiement"""
+    query = {}
+    if status:
+        query["status"] = status
+    
+    links = await db.payment_links.find(query, {"_id": 0}).sort("created_at", -1).limit(limit).to_list(limit)
+    return {"payment_links": links, "total": len(links)}
+
+@api_router.get("/payment-links/{token}")
+async def get_payment_link(token: str):
+    """Récupérer un lien de paiement par token"""
+    link = await db.payment_links.find_one({"token": token}, {"_id": 0})
+    if not link:
+        raise HTTPException(status_code=404, detail="Lien de paiement non trouvé")
+    
+    # Vérifier expiration
+    expires_at = datetime.fromisoformat(link['expires_at'].replace('Z', '+00:00')) if isinstance(link['expires_at'], str) else link['expires_at']
+    if expires_at < datetime.now(timezone.utc):
+        await db.payment_links.update_one({"token": token}, {"$set": {"status": "expired"}})
+        link["status"] = "expired"
+    
+    return link
+
+@api_router.delete("/payment-links/{link_id}")
+async def delete_payment_link(link_id: str):
+    """Supprimer un lien de paiement"""
+    result = await db.payment_links.delete_one({"id": link_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Lien non trouvé")
+    return {"success": True, "message": "Lien supprimé"}
+
+# === CURRENCY CONVERSION ROUTE ===
+
+@api_router.get("/convert")
+async def convert_amount(amount: float, from_currency: str = "MUR", to_currency: str = "USD"):
+    """Convertir un montant entre devises"""
+    result = await convert_currency(amount, from_currency.upper(), to_currency.upper())
+    return result
+
+@api_router.get("/exchange-rates")
+async def get_rates():
+    """Récupérer les taux de change actuels"""
+    rates = await get_exchange_rates()
+    return {
+        "base": "USD",
+        "rates": rates,
+        "updated_at": datetime.now(timezone.utc).isoformat()
+    }
+
 # === CONFIG ROUTE ===
 
 @api_router.get("/config")
 async def get_config():
     """Récupérer la configuration publique"""
+    rates = await get_exchange_rates()
     return {
         "merchant_name": MERCHANT_NAME,
         "paypal_client_id": PAYPAL_CLIENT_ID,
         "paypal_mode": PAYPAL_MODE,
-        "currency": "EUR"
+        "currency": "MUR",
+        "currency_symbol": "Rs",
+        "currency_name": "Roupie Mauricienne",
+        "exchange_rates": {
+            "MUR_TO_USD": rates.get("MUR_TO_USD", 0.022),
+            "USD_TO_MUR": rates.get("USD_TO_MUR", 45.5)
+        }
     }
 
 # Include the router in the main app
