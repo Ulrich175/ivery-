@@ -104,13 +104,15 @@ class Transaction(BaseModel):
     
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     paypal_order_id: Optional[str] = None
-    amount: float
-    currency: str = "EUR"
+    amount: float  # Montant en MUR
+    amount_usd: float = 0.0  # Montant converti en USD pour PayPal
+    currency: str = "MUR"
     description: str
     customer_email: str
     customer_name: str
     status: str = "pending"  # pending, completed, failed, refunded
     payment_method: str = "card"
+    payment_link_id: Optional[str] = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     paypal_capture_id: Optional[str] = None
