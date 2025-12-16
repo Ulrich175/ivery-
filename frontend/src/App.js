@@ -39,11 +39,38 @@ const VISA_MASTERCARD_LOGO = "https://customer-assets.emergentagent.com/job_cim-
 
 // ===================== HELPERS =====================
 const formatMUR = (amount) => {
-  return new Intl.NumberFormat('en-MU', {
-    style: 'currency',
-    currency: 'MUR',
-    minimumFractionDigits: 2
-  }).format(amount).replace('MUR', 'Rs');
+  return new Intl.NumberFormat('fr-FR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  }).format(amount) + ' Rs';
+};
+
+// Fonction de copie compatible avec tous les navigateurs
+const copyToClipboard = async (text) => {
+  try {
+    // Méthode moderne (peut échouer avec permissions)
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+    // Méthode fallback avec textarea
+    const textArea = document.createElement("textarea");
+    textArea.value = text;
+    textArea.style.position = "fixed";
+    textArea.style.left = "-999999px";
+    textArea.style.top = "-999999px";
+    document.body.appendChild(textArea);
+    textArea.focus();
+    textArea.select();
+    const success = document.execCommand('copy');
+    document.body.removeChild(textArea);
+    return success;
+  } catch (err) {
+    console.error('Erreur copie:', err);
+    // Afficher le lien dans un prompt pour copie manuelle
+    window.prompt('Copiez ce lien:', text);
+    return false;
+  }
 };
 
 // ===================== COMPONENTS =====================
