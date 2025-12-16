@@ -211,18 +211,19 @@ async def get_paypal_access_token() -> str:
             raise HTTPException(status_code=500, detail="Erreur d'authentification PayPal")
         return response.json()["access_token"]
 
-async def create_paypal_order(payment: PaymentCreate, transaction_id: str) -> dict:
-    """Créer une commande PayPal pour paiement par carte"""
+async def create_paypal_order(payment: PaymentCreate, transaction_id: str, amount_usd: float) -> dict:
+    """Créer une commande PayPal pour paiement par carte (en USD)"""
     access_token = await get_paypal_access_token()
     
+    # PayPal utilise USD pour le traitement
     order_data = {
         "intent": "CAPTURE",
         "purchase_units": [{
             "reference_id": transaction_id,
-            "description": payment.description,
+            "description": f"{payment.description} ({payment.amount:.2f} MUR)",
             "amount": {
-                "currency_code": payment.currency,
-                "value": f"{payment.amount:.2f}"
+                "currency_code": "USD",
+                "value": f"{amount_usd:.2f}"
             }
         }],
         "payment_source": {
