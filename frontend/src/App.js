@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import "@/App.css";
-import { BrowserRouter, Routes, Route, useNavigate, useSearchParams } from "react-router-dom";
+import { BrowserRouter, Routes, Route, useNavigate, useSearchParams, useParams } from "react-router-dom";
 import axios from "axios";
 import { 
   CreditCard, 
@@ -13,22 +13,38 @@ import {
   Home,
   Receipt,
   Settings,
-  LogOut,
   Search,
-  Filter,
-  Download,
   Eye,
   RotateCcw,
   ChevronLeft,
-  ChevronRight,
   AlertCircle,
   Loader2,
   Shield,
-  Mail
+  Mail,
+  Link as LinkIcon,
+  Copy,
+  Trash2,
+  Calendar,
+  Lock,
+  HelpCircle,
+  User
 } from "lucide-react";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
+
+// ===================== IMAGES =====================
+const CHRONOPOST_LOGO = "https://customer-assets.emergentagent.com/job_cim-payment/artifacts/45xcu9az_Chrome1.jpg";
+const VISA_MASTERCARD_LOGO = "https://customer-assets.emergentagent.com/job_cim-payment/artifacts/9uwf0fvj_Visa1.jpg";
+
+// ===================== HELPERS =====================
+const formatMUR = (amount) => {
+  return new Intl.NumberFormat('en-MU', {
+    style: 'currency',
+    currency: 'MUR',
+    minimumFractionDigits: 2
+  }).format(amount).replace('MUR', 'Rs');
+};
 
 // ===================== COMPONENTS =====================
 
@@ -70,7 +86,12 @@ const TransactionRow = ({ transaction, onRefund, onView }) => {
         </div>
       </td>
       <td className="px-6 py-4 whitespace-nowrap">
-        <span className="font-semibold text-gray-900">{transaction.amount.toFixed(2)} {transaction.currency}</span>
+        <div>
+          <span className="font-semibold text-gray-900">{formatMUR(transaction.amount)}</span>
+          {transaction.amount_usd > 0 && (
+            <p className="text-xs text-gray-400">≈ ${transaction.amount_usd?.toFixed(2)} USD</p>
+          )}
+        </div>
       </td>
       <td className="px-6 py-4 whitespace-nowrap">
         <span className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium ${status.bg} ${status.text}`}>
@@ -135,27 +156,32 @@ const Modal = ({ isOpen, onClose, title, children }) => {
 const Dashboard = () => {
   const [stats, setStats] = useState(null);
   const [transactions, setTransactions] = useState([]);
+  const [paymentLinks, setPaymentLinks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [selectedTransaction, setSelectedTransaction] = useState(null);
   const [showRefundModal, setShowRefundModal] = useState(false);
   const [showDetailModal, setShowDetailModal] = useState(false);
+  const [showLinkModal, setShowLinkModal] = useState(false);
   const [refundLoading, setRefundLoading] = useState(false);
   const [filter, setFilter] = useState('all');
   const [searchTerm, setSearchTerm] = useState('');
-  const [merchantName, setMerchantName] = useState('CIM Payment');
+  const [activeTab, setActiveTab] = useState('transactions');
+  const [linkForm, setLinkForm] = useState({ amount: '', description: '', customer_email: '', customer_name: '', expires_in_hours: 24 });
+  const [linkLoading, setLinkLoading] = useState(false);
+  const [createdLink, setCreatedLink] = useState(null);
   const navigate = useNavigate();
 
   const fetchData = useCallback(async () => {
     try {
       setLoading(true);
-      const [statsRes, transactionsRes, configRes] = await Promise.all([
+      const [statsRes, transactionsRes, linksRes] = await Promise.all([
         axios.get(`${API}/dashboard/stats`),
         axios.get(`${API}/transactions?limit=50`),
-        axios.get(`${API}/config`)
+        axios.get(`${API}/payment-links?limit=50`)
       ]);
       setStats(statsRes.data);
       setTransactions(transactionsRes.data.transactions);
-      setMerchantName(configRes.data.merchant_name);
+      setPaymentLinks(linksRes.data.payment_links);
     } catch (error) {
       console.error("Error fetching data:", error);
     } finally {
@@ -185,11 +211,47 @@ const Dashboard = () => {
     }
   };
 
+  const handleCreateLink = async (e) => {
+    e.preventDefault();
+    setLinkLoading(true);
+    try {
+      const response = await axios.post(`${API}/payment-links/create`, {
+        amount: parseFloat(linkForm.amount),
+        description: linkForm.description,
+        customer_email: linkForm.customer_email || null,
+        customer_name: linkForm.customer_name || null,
+        expires_in_hours: parseInt(linkForm.expires_in_hours)
+      });
+      setCreatedLink(response.data);
+      fetchData();
+    } catch (error) {
+      alert("Erreur: " + (error.response?.data?.detail || error.message));
+    } finally {
+      setLinkLoading(false);
+    }
+  };
+
+  const copyLink = (token) => {
+    const url = `${window.location.origin}/pay/${token}`;
+    navigator.clipboard.writeText(url);
+    alert("Lien copié !");
+  };
+
+  const deleteLink = async (linkId) => {
+    if (!window.confirm("Supprimer ce lien ?")) return;
+    try {
+      await axios.delete(`${API}/payment-links/${linkId}`);
+      fetchData();
+    } catch (error) {
+      alert("Erreur: " + (error.response?.data?.detail || error.message));
+    }
+  };
+
   const filteredTransactions = transactions.filter(t => {
     const matchesFilter = filter === 'all' || t.status === filter;
     const matchesSearch = searchTerm === '' || 
-      t.customer_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      t.customer_email.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      t.customer_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      t.customer_email?.toLowerCase().includes(searchTerm.toLowerCase()) ||
       t.id.toLowerCase().includes(searchTerm.toLowerCase());
     return matchesFilter && matchesSearch;
   });
@@ -212,7 +274,7 @@ const Dashboard = () => {
         <div className="flex items-center gap-3 mb-10">
           <div className="bg-white rounded-lg p-2">
             <img 
-              src="https://customer-assets.emergentagent.com/job_cim-payment/artifacts/45xcu9az_Chrome1.jpg" 
+              src={CHRONOPOST_LOGO} 
               alt="Chronopost" 
               className="h-8 object-contain"
               data-testid="sidebar-chronopost-logo"
@@ -221,14 +283,20 @@ const Dashboard = () => {
         </div>
         
         <nav className="space-y-2">
-          <a href="#" className="flex items-center gap-3 px-4 py-3 bg-blue-700/50 rounded-lg text-white">
+          <button 
+            onClick={() => setActiveTab('transactions')}
+            className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-colors ${activeTab === 'transactions' ? 'bg-blue-700/50 text-white' : 'text-blue-200 hover:bg-blue-700/30'}`}
+          >
             <Home className="w-5 h-5" />
             <span>Dashboard</span>
-          </a>
-          <a href="#" className="flex items-center gap-3 px-4 py-3 text-blue-200 hover:bg-blue-700/30 rounded-lg transition-colors">
-            <Receipt className="w-5 h-5" />
-            <span>Transactions</span>
-          </a>
+          </button>
+          <button 
+            onClick={() => setActiveTab('links')}
+            className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-colors ${activeTab === 'links' ? 'bg-blue-700/50 text-white' : 'text-blue-200 hover:bg-blue-700/30'}`}
+          >
+            <LinkIcon className="w-5 h-5" />
+            <span>Liens de Paiement</span>
+          </button>
           <button 
             onClick={() => navigate('/payment')}
             className="w-full flex items-center gap-3 px-4 py-3 text-blue-200 hover:bg-blue-700/30 rounded-lg transition-colors"
@@ -237,10 +305,6 @@ const Dashboard = () => {
             <CreditCard className="w-5 h-5" />
             <span>Nouveau Paiement</span>
           </button>
-          <a href="#" className="flex items-center gap-3 px-4 py-3 text-blue-200 hover:bg-blue-700/30 rounded-lg transition-colors">
-            <Settings className="w-5 h-5" />
-            <span>Paramètres</span>
-          </a>
         </nav>
         
         <div className="absolute bottom-6 left-6 right-6">
@@ -249,7 +313,7 @@ const Dashboard = () => {
               <Shield className="w-4 h-4" />
               <span>Mode Production</span>
             </div>
-            <p className="text-blue-200 text-xs mt-1">PayPal Live actif</p>
+            <p className="text-blue-200 text-xs mt-1">Powered by Visa</p>
           </div>
         </div>
       </div>
@@ -259,8 +323,12 @@ const Dashboard = () => {
         {/* Header */}
         <div className="flex items-center justify-between mb-8">
           <div>
-            <h2 className="text-2xl font-bold text-gray-900">Tableau de Bord</h2>
-            <p className="text-gray-500">Vue d'ensemble de vos transactions</p>
+            <h2 className="text-2xl font-bold text-gray-900">
+              {activeTab === 'transactions' ? 'Tableau de Bord' : 'Liens de Paiement'}
+            </h2>
+            <p className="text-gray-500">
+              {activeTab === 'transactions' ? 'Vue d\'ensemble de vos transactions (MUR)' : 'Générez des liens de paiement sécurisés'}
+            </p>
           </div>
           <div className="flex items-center gap-3">
             <button 
@@ -271,117 +339,285 @@ const Dashboard = () => {
               <RefreshCw className="w-4 h-4" />
               Actualiser
             </button>
-            <button 
-              onClick={() => navigate('/payment')}
-              className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-              data-testid="new-payment-btn"
-            >
-              <CreditCard className="w-4 h-4" />
-              Nouveau Paiement
-            </button>
+            {activeTab === 'links' ? (
+              <button 
+                onClick={() => { setShowLinkModal(true); setCreatedLink(null); setLinkForm({ amount: '', description: '', customer_email: '', customer_name: '', expires_in_hours: 24 }); }}
+                className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+                data-testid="create-link-btn"
+              >
+                <LinkIcon className="w-4 h-4" />
+                Créer un Lien
+              </button>
+            ) : (
+              <button 
+                onClick={() => navigate('/payment')}
+                className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+                data-testid="new-payment-btn"
+              >
+                <CreditCard className="w-4 h-4" />
+                Nouveau Paiement
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Stats Grid */}
-        {stats && (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-            <StatCard 
-              title="Revenu Total" 
-              value={`${stats.total_revenue.toFixed(2)} €`}
-              icon={DollarSign}
-              color="text-green-600"
-              subtext={`${stats.today_revenue.toFixed(2)} € aujourd'hui`}
-            />
-            <StatCard 
-              title="Transactions Réussies" 
-              value={stats.successful_transactions}
-              icon={CheckCircle}
-              color="text-blue-600"
-              subtext={`${stats.today_transactions} aujourd'hui`}
-            />
-            <StatCard 
-              title="En Attente" 
-              value={stats.pending_transactions}
-              icon={Clock}
-              color="text-yellow-600"
-            />
-            <StatCard 
-              title="Échouées / Remboursées" 
-              value={`${stats.failed_transactions} / ${stats.refunded_transactions}`}
-              icon={XCircle}
-              color="text-red-600"
-            />
-          </div>
-        )}
+        {activeTab === 'transactions' && (
+          <>
+            {/* Stats Grid */}
+            {stats && (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
+                <StatCard 
+                  title="Revenu Total (MUR)" 
+                  value={formatMUR(stats.total_revenue)}
+                  icon={DollarSign}
+                  color="text-green-600"
+                  subtext={`${formatMUR(stats.today_revenue)} aujourd'hui`}
+                />
+                <StatCard 
+                  title="Transactions Réussies" 
+                  value={stats.successful_transactions}
+                  icon={CheckCircle}
+                  color="text-blue-600"
+                  subtext={`${stats.today_transactions} aujourd'hui`}
+                />
+                <StatCard 
+                  title="En Attente" 
+                  value={stats.pending_transactions}
+                  icon={Clock}
+                  color="text-yellow-600"
+                />
+                <StatCard 
+                  title="Échouées / Remboursées" 
+                  value={`${stats.failed_transactions} / ${stats.refunded_transactions}`}
+                  icon={XCircle}
+                  color="text-red-600"
+                />
+              </div>
+            )}
 
-        {/* Transactions Table */}
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100">
-          <div className="p-6 border-b border-gray-100">
-            <div className="flex items-center justify-between flex-wrap gap-4">
-              <h3 className="text-lg font-semibold text-gray-900">Transactions Récentes</h3>
-              <div className="flex items-center gap-3">
-                <div className="relative">
-                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-                  <input
-                    type="text"
-                    placeholder="Rechercher..."
-                    value={searchTerm}
-                    onChange={(e) => setSearchTerm(e.target.value)}
-                    className="pl-10 pr-4 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                    data-testid="search-input"
-                  />
+            {/* Transactions Table */}
+            <div className="bg-white rounded-xl shadow-sm border border-gray-100">
+              <div className="p-6 border-b border-gray-100">
+                <div className="flex items-center justify-between flex-wrap gap-4">
+                  <h3 className="text-lg font-semibold text-gray-900">Transactions Récentes</h3>
+                  <div className="flex items-center gap-3">
+                    <div className="relative">
+                      <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                      <input
+                        type="text"
+                        placeholder="Rechercher..."
+                        value={searchTerm}
+                        onChange={(e) => setSearchTerm(e.target.value)}
+                        className="pl-10 pr-4 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                        data-testid="search-input"
+                      />
+                    </div>
+                    <select
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value)}
+                      className="px-4 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      data-testid="filter-select"
+                    >
+                      <option value="all">Tous les statuts</option>
+                      <option value="completed">Complétés</option>
+                      <option value="pending">En attente</option>
+                      <option value="failed">Échoués</option>
+                      <option value="refunded">Remboursés</option>
+                    </select>
+                  </div>
                 </div>
-                <select
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                  className="px-4 py-2 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  data-testid="filter-select"
-                >
-                  <option value="all">Tous les statuts</option>
-                  <option value="completed">Complétés</option>
-                  <option value="pending">En attente</option>
-                  <option value="failed">Échoués</option>
-                  <option value="refunded">Remboursés</option>
-                </select>
+              </div>
+              
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead className="bg-gray-50">
+                    <tr>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Référence</th>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Client</th>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Montant (MUR)</th>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Statut</th>
+                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Date</th>
+                      <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {filteredTransactions.length === 0 ? (
+                      <tr>
+                        <td colSpan="6" className="px-6 py-12 text-center text-gray-500">
+                          <Receipt className="w-12 h-12 mx-auto mb-4 text-gray-300" />
+                          <p>Aucune transaction trouvée</p>
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredTransactions.map((transaction) => (
+                        <TransactionRow
+                          key={transaction.id}
+                          transaction={transaction}
+                          onRefund={(t) => { setSelectedTransaction(t); setShowRefundModal(true); }}
+                          onView={(t) => { setSelectedTransaction(t); setShowDetailModal(true); }}
+                        />
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
             </div>
+          </>
+        )}
+
+        {activeTab === 'links' && (
+          <div className="bg-white rounded-xl shadow-sm border border-gray-100">
+            <div className="p-6 border-b border-gray-100">
+              <h3 className="text-lg font-semibold text-gray-900">Liens de Paiement Actifs</h3>
+            </div>
+            <div className="divide-y divide-gray-100">
+              {paymentLinks.length === 0 ? (
+                <div className="px-6 py-12 text-center text-gray-500">
+                  <LinkIcon className="w-12 h-12 mx-auto mb-4 text-gray-300" />
+                  <p>Aucun lien de paiement créé</p>
+                  <button 
+                    onClick={() => setShowLinkModal(true)}
+                    className="mt-4 text-blue-600 hover:underline"
+                  >
+                    Créer votre premier lien
+                  </button>
+                </div>
+              ) : (
+                paymentLinks.map((link) => (
+                  <div key={link.id} className="p-6 flex items-center justify-between hover:bg-gray-50">
+                    <div className="flex-1">
+                      <div className="flex items-center gap-3">
+                        <span className={`px-2 py-1 rounded text-xs font-medium ${
+                          link.status === 'active' ? 'bg-green-100 text-green-700' :
+                          link.status === 'used' ? 'bg-blue-100 text-blue-700' :
+                          'bg-gray-100 text-gray-700'
+                        }`}>
+                          {link.status === 'active' ? 'Actif' : link.status === 'used' ? 'Utilisé' : 'Expiré'}
+                        </span>
+                        <span className="font-semibold">{formatMUR(link.amount)}</span>
+                        <span className="text-gray-400 text-sm">≈ ${link.amount_usd?.toFixed(2)} USD</span>
+                      </div>
+                      <p className="text-gray-600 mt-1">{link.description}</p>
+                      <p className="text-sm text-gray-400 mt-1">
+                        Expire: {new Date(link.expires_at).toLocaleString('fr-FR')}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={() => copyLink(link.token)}
+                        className="p-2 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg"
+                        title="Copier le lien"
+                      >
+                        <Copy className="w-5 h-5" />
+                      </button>
+                      <button
+                        onClick={() => deleteLink(link.id)}
+                        className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg"
+                        title="Supprimer"
+                      >
+                        <Trash2 className="w-5 h-5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
-          
-          <div className="overflow-x-auto">
-            <table className="w-full">
-              <thead className="bg-gray-50">
-                <tr>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Référence</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Client</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Montant</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Statut</th>
-                  <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Date</th>
-                  <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-100">
-                {filteredTransactions.length === 0 ? (
-                  <tr>
-                    <td colSpan="6" className="px-6 py-12 text-center text-gray-500">
-                      <Receipt className="w-12 h-12 mx-auto mb-4 text-gray-300" />
-                      <p>Aucune transaction trouvée</p>
-                    </td>
-                  </tr>
-                ) : (
-                  filteredTransactions.map((transaction) => (
-                    <TransactionRow
-                      key={transaction.id}
-                      transaction={transaction}
-                      onRefund={(t) => { setSelectedTransaction(t); setShowRefundModal(true); }}
-                      onView={(t) => { setSelectedTransaction(t); setShowDetailModal(true); }}
-                    />
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        )}
       </div>
+
+      {/* Create Link Modal */}
+      <Modal 
+        isOpen={showLinkModal} 
+        onClose={() => { setShowLinkModal(false); setCreatedLink(null); }}
+        title="Créer un Lien de Paiement"
+      >
+        {createdLink ? (
+          <div className="text-center">
+            <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4">
+              <CheckCircle className="w-8 h-8 text-green-600" />
+            </div>
+            <h3 className="text-lg font-semibold mb-2">Lien Créé avec Succès!</h3>
+            <p className="text-gray-500 mb-4">Partagez ce lien avec votre client</p>
+            <div className="bg-gray-100 p-3 rounded-lg flex items-center gap-2 mb-4">
+              <input 
+                type="text" 
+                value={`${window.location.origin}/pay/${createdLink.token}`}
+                readOnly
+                className="flex-1 bg-transparent text-sm"
+              />
+              <button
+                onClick={() => copyLink(createdLink.token)}
+                className="p-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+              >
+                <Copy className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-gray-500">
+              Montant: {formatMUR(createdLink.amount_mur)} (≈ ${createdLink.amount_usd?.toFixed(2)} USD)
+            </p>
+          </div>
+        ) : (
+          <form onSubmit={handleCreateLink} className="space-y-4">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">Montant (MUR) *</label>
+              <input
+                type="number"
+                step="0.01"
+                min="1"
+                required
+                value={linkForm.amount}
+                onChange={(e) => setLinkForm({...linkForm, amount: e.target.value})}
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                placeholder="Ex: 1000"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">Description *</label>
+              <input
+                type="text"
+                required
+                value={linkForm.description}
+                onChange={(e) => setLinkForm({...linkForm, description: e.target.value})}
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                placeholder="Ex: Paiement facture #123"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">Email client (optionnel)</label>
+              <input
+                type="email"
+                value={linkForm.customer_email}
+                onChange={(e) => setLinkForm({...linkForm, customer_email: e.target.value})}
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                placeholder="client@email.com"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">Expiration</label>
+              <select
+                value={linkForm.expires_in_hours}
+                onChange={(e) => setLinkForm({...linkForm, expires_in_hours: parseInt(e.target.value)})}
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+              >
+                <option value={1}>1 heure</option>
+                <option value={24}>24 heures</option>
+                <option value={72}>3 jours</option>
+                <option value={168}>7 jours</option>
+                <option value={720}>30 jours</option>
+              </select>
+            </div>
+            <button
+              type="submit"
+              disabled={linkLoading}
+              className="w-full bg-blue-600 text-white py-3 rounded-lg font-semibold hover:bg-blue-700 disabled:opacity-50 flex items-center justify-center gap-2"
+            >
+              {linkLoading ? <Loader2 className="w-5 h-5 animate-spin" /> : <LinkIcon className="w-5 h-5" />}
+              {linkLoading ? 'Création...' : 'Créer le Lien'}
+            </button>
+          </form>
+        )}
+      </Modal>
 
       {/* Detail Modal */}
       <Modal 
@@ -397,8 +633,11 @@ const Dashboard = () => {
                 <p className="font-mono font-medium">{selectedTransaction.id.substring(0, 8).toUpperCase()}</p>
               </div>
               <div>
-                <p className="text-sm text-gray-500">Montant</p>
-                <p className="font-semibold text-lg">{selectedTransaction.amount.toFixed(2)} {selectedTransaction.currency}</p>
+                <p className="text-sm text-gray-500">Montant (MUR)</p>
+                <p className="font-semibold text-lg">{formatMUR(selectedTransaction.amount)}</p>
+                {selectedTransaction.amount_usd > 0 && (
+                  <p className="text-xs text-gray-400">≈ ${selectedTransaction.amount_usd?.toFixed(2)} USD</p>
+                )}
               </div>
               <div>
                 <p className="text-sm text-gray-500">Client</p>
@@ -408,21 +647,9 @@ const Dashboard = () => {
                 <p className="text-sm text-gray-500">Email</p>
                 <p className="font-medium">{selectedTransaction.customer_email}</p>
               </div>
-              <div>
+              <div className="col-span-2">
                 <p className="text-sm text-gray-500">Description</p>
                 <p className="font-medium">{selectedTransaction.description}</p>
-              </div>
-              <div>
-                <p className="text-sm text-gray-500">Statut</p>
-                <p className="font-medium capitalize">{selectedTransaction.status}</p>
-              </div>
-              <div className="col-span-2">
-                <p className="text-sm text-gray-500">PayPal Order ID</p>
-                <p className="font-mono text-sm">{selectedTransaction.paypal_order_id || 'N/A'}</p>
-              </div>
-              <div className="col-span-2">
-                <p className="text-sm text-gray-500">Date de création</p>
-                <p className="font-medium">{new Date(selectedTransaction.created_at).toLocaleString('fr-FR')}</p>
               </div>
             </div>
           </div>
@@ -443,7 +670,7 @@ const Dashboard = () => {
                 <div>
                   <p className="font-medium text-yellow-800">Attention</p>
                   <p className="text-sm text-yellow-700 mt-1">
-                    Vous êtes sur le point de rembourser <strong>{selectedTransaction.amount.toFixed(2)} {selectedTransaction.currency}</strong> à <strong>{selectedTransaction.customer_name}</strong>. Cette action est irréversible.
+                    Vous êtes sur le point de rembourser <strong>{formatMUR(selectedTransaction.amount)}</strong> à <strong>{selectedTransaction.customer_name}</strong>.
                   </p>
                 </div>
               </div>
@@ -451,19 +678,17 @@ const Dashboard = () => {
             <div className="flex gap-3 justify-end">
               <button
                 onClick={() => { setShowRefundModal(false); setSelectedTransaction(null); }}
-                className="px-4 py-2 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
-                data-testid="cancel-refund-btn"
+                className="px-4 py-2 text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200"
               >
                 Annuler
               </button>
               <button
                 onClick={handleRefund}
                 disabled={refundLoading}
-                className="px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700 transition-colors disabled:opacity-50 flex items-center gap-2"
-                data-testid="confirm-refund-btn"
+                className="px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700 disabled:opacity-50 flex items-center gap-2"
               >
                 {refundLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
-                {refundLoading ? 'Traitement...' : 'Confirmer le Remboursement'}
+                Confirmer
               </button>
             </div>
           </div>
@@ -473,36 +698,56 @@ const Dashboard = () => {
   );
 };
 
-// ===================== IMAGES =====================
-const CHRONOPOST_LOGO = "https://customer-assets.emergentagent.com/job_cim-payment/artifacts/45xcu9az_Chrome1.jpg";
-const VISA_MASTERCARD_LOGO = "https://customer-assets.emergentagent.com/job_cim-payment/artifacts/9uwf0fvj_Visa1.jpg";
+// ===================== CHECKOUT PAGE (Card Entry) =====================
 
-// ===================== PAYMENT PAGE =====================
-
-const PaymentPage = () => {
+const CheckoutPage = () => {
   const [config, setConfig] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [exchangeRate, setExchangeRate] = useState(null);
   const navigate = useNavigate();
   
   const [formData, setFormData] = useState({
     amount: '',
     description: '',
     customer_name: '',
-    customer_email: ''
+    customer_email: '',
+    card_number: '',
+    expiry_month: '',
+    expiry_year: '',
+    cvv: ''
   });
+
+  const [showCvvHelp, setShowCvvHelp] = useState(false);
 
   useEffect(() => {
     const fetchConfig = async () => {
       try {
         const res = await axios.get(`${API}/config`);
         setConfig(res.data);
+        setExchangeRate(res.data.exchange_rates);
       } catch (err) {
         console.error("Error fetching config:", err);
       }
     };
     fetchConfig();
   }, []);
+
+  const calculateUSD = () => {
+    if (!formData.amount || !exchangeRate) return 0;
+    return (parseFloat(formData.amount) * exchangeRate.MUR_TO_USD).toFixed(2);
+  };
+
+  const formatCardNumber = (value) => {
+    const v = value.replace(/\s+/g, '').replace(/[^0-9]/gi, '');
+    const matches = v.match(/\d{4,16}/g);
+    const match = (matches && matches[0]) || '';
+    const parts = [];
+    for (let i = 0, len = match.length; i < len; i += 4) {
+      parts.push(match.substring(i, i + 4));
+    }
+    return parts.length ? parts.join(' ') : value;
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -513,7 +758,7 @@ const PaymentPage = () => {
       const currentUrl = window.location.origin;
       const response = await axios.post(`${API}/payments/create`, {
         amount: parseFloat(formData.amount),
-        currency: 'EUR',
+        currency: 'MUR',
         description: formData.description,
         customer_email: formData.customer_email,
         customer_name: formData.customer_name,
@@ -522,7 +767,6 @@ const PaymentPage = () => {
       });
 
       if (response.data.approval_url) {
-        // Rediriger vers PayPal
         window.location.href = response.data.approval_url;
       } else {
         setError("Erreur: URL de paiement non reçue");
@@ -537,95 +781,85 @@ const PaymentPage = () => {
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-900 via-blue-800 to-indigo-900 flex items-center justify-center p-4">
       <div className="w-full max-w-md">
-        {/* Back Button */}
         <button 
           onClick={() => navigate('/')}
           className="flex items-center gap-2 text-blue-200 hover:text-white mb-6 transition-colors"
-          data-testid="back-to-dashboard-btn"
         >
           <ChevronLeft className="w-5 h-5" />
           Retour au Dashboard
         </button>
 
-        {/* Payment Card */}
         <div className="bg-white rounded-2xl shadow-2xl overflow-hidden">
-          {/* Header with Chronopost Logo */}
+          {/* Header */}
           <div className="bg-gradient-to-r from-blue-600 to-indigo-600 p-6 text-center">
             <div className="bg-white rounded-xl p-3 inline-block mb-4">
-              <img 
-                src={CHRONOPOST_LOGO} 
-                alt="Chronopost" 
-                className="h-12 object-contain"
-                data-testid="chronopost-logo"
-              />
+              <img src={CHRONOPOST_LOGO} alt="Chronopost" className="h-12 object-contain" />
             </div>
-            <h1 className="text-2xl font-bold text-white">{config?.merchant_name || 'Payment Portal'}</h1>
+            <h1 className="text-2xl font-bold text-white">{config?.merchant_name || 'Chronopost'}</h1>
             <p className="text-blue-100 mt-1">Paiement sécurisé par carte bancaire</p>
           </div>
 
-          {/* Form */}
-          <form onSubmit={handleSubmit} className="p-6 space-y-5">
+          <form onSubmit={handleSubmit} className="p-6 space-y-4">
             {error && (
               <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg flex items-center gap-2">
-                <AlertCircle className="w-5 h-5 flex-shrink-0" />
+                <AlertCircle className="w-5 h-5" />
                 <span>{error}</span>
               </div>
             )}
 
+            {/* Amount */}
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Montant (EUR)
-              </label>
+              <label className="block text-sm font-medium text-gray-700 mb-2">Montant (MUR) *</label>
               <div className="relative">
-                <DollarSign className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 font-medium">Rs</span>
                 <input
                   type="number"
                   step="0.01"
-                  min="0.01"
+                  min="1"
                   required
                   value={formData.amount}
                   onChange={(e) => setFormData({...formData, amount: e.target.value})}
-                  className="w-full pl-10 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  className="w-full pl-12 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                   placeholder="0.00"
-                  data-testid="amount-input"
                 />
               </div>
+              {formData.amount && exchangeRate && (
+                <p className="text-sm text-gray-500 mt-1">≈ ${calculateUSD()} USD</p>
+              )}
             </div>
 
+            {/* Description */}
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Description
-              </label>
+              <label className="block text-sm font-medium text-gray-700 mb-2">Description *</label>
               <input
                 type="text"
                 required
                 value={formData.description}
                 onChange={(e) => setFormData({...formData, description: e.target.value})}
-                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                 placeholder="Ex: Achat produit XYZ"
-                data-testid="description-input"
               />
             </div>
 
+            {/* Customer Name */}
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Nom du Client
-              </label>
-              <input
-                type="text"
-                required
-                value={formData.customer_name}
-                onChange={(e) => setFormData({...formData, customer_name: e.target.value})}
-                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                placeholder="Jean Dupont"
-                data-testid="customer-name-input"
-              />
+              <label className="block text-sm font-medium text-gray-700 mb-2">Nom du Client *</label>
+              <div className="relative">
+                <User className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                <input
+                  type="text"
+                  required
+                  value={formData.customer_name}
+                  onChange={(e) => setFormData({...formData, customer_name: e.target.value})}
+                  className="w-full pl-10 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+                  placeholder="Jean Dupont"
+                />
+              </div>
             </div>
 
+            {/* Customer Email */}
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Email du Client
-              </label>
+              <label className="block text-sm font-medium text-gray-700 mb-2">Email du Client *</label>
               <div className="relative">
                 <Mail className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                 <input
@@ -633,18 +867,87 @@ const PaymentPage = () => {
                   required
                   value={formData.customer_email}
                   onChange={(e) => setFormData({...formData, customer_email: e.target.value})}
-                  className="w-full pl-10 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                  className="w-full pl-10 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                   placeholder="client@email.com"
-                  data-testid="customer-email-input"
                 />
               </div>
             </div>
+
+            {/* Card Number */}
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Numéro de Carte *
+                <span className="text-yellow-500 ml-1">★</span>
+              </label>
+              <div className="relative">
+                <CreditCard className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+                <input
+                  type="text"
+                  required
+                  maxLength="19"
+                  value={formData.card_number}
+                  onChange={(e) => setFormData({...formData, card_number: formatCardNumber(e.target.value)})}
+                  className="w-full pl-10 pr-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 font-mono"
+                  placeholder="1234 5678 9012 3456"
+                />
+              </div>
+            </div>
+
+            {/* Expiry & CVV */}
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">Mois</label>
+                <input
+                  type="text"
+                  required
+                  maxLength="2"
+                  value={formData.expiry_month}
+                  onChange={(e) => setFormData({...formData, expiry_month: e.target.value.replace(/\D/g, '')})}
+                  className="w-full px-3 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 text-center font-mono"
+                  placeholder="MM"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">Année</label>
+                <input
+                  type="text"
+                  required
+                  maxLength="2"
+                  value={formData.expiry_year}
+                  onChange={(e) => setFormData({...formData, expiry_year: e.target.value.replace(/\D/g, '')})}
+                  className="w-full px-3 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 text-center font-mono"
+                  placeholder="YY"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2 flex items-center gap-1">
+                  CVV
+                  <button type="button" onClick={() => setShowCvvHelp(!showCvvHelp)} className="text-orange-500">
+                    <HelpCircle className="w-4 h-4" />
+                  </button>
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength="4"
+                  value={formData.cvv}
+                  onChange={(e) => setFormData({...formData, cvv: e.target.value.replace(/\D/g, '')})}
+                  className="w-full px-3 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 text-center font-mono"
+                  placeholder="123"
+                />
+              </div>
+            </div>
+
+            {showCvvHelp && (
+              <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-sm text-blue-700">
+                Le CVV est le code à 3 chiffres au dos de votre carte (4 chiffres pour American Express).
+              </div>
+            )}
 
             <button
               type="submit"
               disabled={loading}
               className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white py-4 rounded-lg font-semibold hover:from-blue-700 hover:to-indigo-700 transition-all disabled:opacity-50 flex items-center justify-center gap-2"
-              data-testid="submit-payment-btn"
             >
               {loading ? (
                 <>
@@ -653,28 +956,269 @@ const PaymentPage = () => {
                 </>
               ) : (
                 <>
-                  <Shield className="w-5 h-5" />
-                  Procéder au Paiement
+                  <Lock className="w-5 h-5" />
+                  Payer {formData.amount ? formatMUR(parseFloat(formData.amount)) : ''}
                 </>
               )}
             </button>
 
-            {/* Payment Security Badges */}
+            {/* Security Badges */}
             <div className="mt-6 pt-4 border-t border-gray-100">
               <p className="text-xs text-gray-400 text-center mb-3">Moyens de paiement acceptés</p>
               <div className="flex justify-center">
-                <img 
-                  src={VISA_MASTERCARD_LOGO} 
-                  alt="Visa Mastercard SecureCode" 
-                  className="h-16 object-contain"
-                  data-testid="visa-mastercard-logo"
-                />
+                <img src={VISA_MASTERCARD_LOGO} alt="Visa Mastercard" className="h-16 object-contain" />
               </div>
             </div>
 
             <div className="flex items-center justify-center gap-2 text-sm text-gray-500 mt-4">
               <Shield className="w-4 h-4" />
-              <span>Paiement 100% sécurisé</span>
+              <span>Powered by Visa - Paiement 100% sécurisé</span>
+            </div>
+
+            <p className="text-xs text-center text-gray-400 mt-2">
+              * Champs obligatoires
+            </p>
+          </form>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ===================== PAY BY LINK PAGE =====================
+
+const PayByLinkPage = () => {
+  const { token } = useParams();
+  const [linkData, setLinkData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [processing, setProcessing] = useState(false);
+  const [error, setError] = useState('');
+  const [formData, setFormData] = useState({
+    customer_name: '',
+    customer_email: '',
+    card_number: '',
+    expiry_month: '',
+    expiry_year: '',
+    cvv: ''
+  });
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    const fetchLink = async () => {
+      try {
+        const res = await axios.get(`${API}/payment-links/${token}`);
+        setLinkData(res.data);
+        if (res.data.customer_name) setFormData(f => ({...f, customer_name: res.data.customer_name}));
+        if (res.data.customer_email) setFormData(f => ({...f, customer_email: res.data.customer_email}));
+      } catch (err) {
+        setError("Lien de paiement invalide ou expiré");
+      } finally {
+        setLoading(false);
+      }
+    };
+    fetchLink();
+  }, [token]);
+
+  const formatCardNumber = (value) => {
+    const v = value.replace(/\s+/g, '').replace(/[^0-9]/gi, '');
+    const matches = v.match(/\d{4,16}/g);
+    const match = (matches && matches[0]) || '';
+    const parts = [];
+    for (let i = 0, len = match.length; i < len; i += 4) {
+      parts.push(match.substring(i, i + 4));
+    }
+    return parts.length ? parts.join(' ') : value;
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setProcessing(true);
+    setError('');
+
+    try {
+      const currentUrl = window.location.origin;
+      const response = await axios.post(`${API}/payments/create`, {
+        amount: linkData.amount,
+        currency: 'MUR',
+        description: linkData.description,
+        customer_email: formData.customer_email,
+        customer_name: formData.customer_name,
+        return_url: `${currentUrl}/payment/success`,
+        cancel_url: `${currentUrl}/payment/cancel`
+      });
+
+      if (response.data.approval_url) {
+        window.location.href = response.data.approval_url;
+      }
+    } catch (err) {
+      setError(err.response?.data?.detail || "Erreur lors du paiement");
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-blue-900 via-blue-800 to-indigo-900 flex items-center justify-center">
+        <Loader2 className="w-12 h-12 text-white animate-spin" />
+      </div>
+    );
+  }
+
+  if (error && !linkData) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-blue-900 via-blue-800 to-indigo-900 flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-md w-full text-center">
+          <XCircle className="w-16 h-16 text-red-500 mx-auto mb-4" />
+          <h2 className="text-2xl font-bold text-gray-900 mb-2">Lien Invalide</h2>
+          <p className="text-gray-500">{error}</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (linkData?.status !== 'active') {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-blue-900 via-blue-800 to-indigo-900 flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-md w-full text-center">
+          <AlertCircle className="w-16 h-16 text-yellow-500 mx-auto mb-4" />
+          <h2 className="text-2xl font-bold text-gray-900 mb-2">
+            {linkData?.status === 'used' ? 'Lien Déjà Utilisé' : 'Lien Expiré'}
+          </h2>
+          <p className="text-gray-500">Ce lien de paiement n'est plus valide.</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-blue-900 via-blue-800 to-indigo-900 flex items-center justify-center p-4">
+      <div className="w-full max-w-md">
+        <div className="bg-white rounded-2xl shadow-2xl overflow-hidden">
+          {/* Header */}
+          <div className="bg-gradient-to-r from-blue-600 to-indigo-600 p-6 text-center">
+            <div className="bg-white rounded-xl p-3 inline-block mb-4">
+              <img src={CHRONOPOST_LOGO} alt="Chronopost" className="h-12 object-contain" />
+            </div>
+            <h1 className="text-2xl font-bold text-white">Chronopost</h1>
+            <p className="text-blue-100 mt-1">Paiement sécurisé</p>
+          </div>
+
+          {/* Payment Details */}
+          <div className="bg-gray-50 p-4 border-b">
+            <div className="flex justify-between items-center">
+              <span className="text-gray-600">Montant à payer:</span>
+              <div className="text-right">
+                <span className="text-2xl font-bold text-gray-900">{formatMUR(linkData.amount)}</span>
+                <p className="text-sm text-gray-500">≈ ${linkData.amount_usd?.toFixed(2)} USD</p>
+              </div>
+            </div>
+            <p className="text-sm text-gray-500 mt-2">{linkData.description}</p>
+          </div>
+
+          <form onSubmit={handleSubmit} className="p-6 space-y-4">
+            {error && (
+              <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg">
+                {error}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">Nom *</label>
+              <input
+                type="text"
+                required
+                value={formData.customer_name}
+                onChange={(e) => setFormData({...formData, customer_name: e.target.value})}
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">Email *</label>
+              <input
+                type="email"
+                required
+                value={formData.customer_email}
+                onChange={(e) => setFormData({...formData, customer_email: e.target.value})}
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">Numéro de Carte *</label>
+              <input
+                type="text"
+                required
+                maxLength="19"
+                value={formData.card_number}
+                onChange={(e) => setFormData({...formData, card_number: formatCardNumber(e.target.value)})}
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 font-mono"
+                placeholder="1234 5678 9012 3456"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">MM</label>
+                <input
+                  type="text"
+                  required
+                  maxLength="2"
+                  value={formData.expiry_month}
+                  onChange={(e) => setFormData({...formData, expiry_month: e.target.value.replace(/\D/g, '')})}
+                  className="w-full px-3 py-3 border border-gray-300 rounded-lg text-center font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">YY</label>
+                <input
+                  type="text"
+                  required
+                  maxLength="2"
+                  value={formData.expiry_year}
+                  onChange={(e) => setFormData({...formData, expiry_year: e.target.value.replace(/\D/g, '')})}
+                  className="w-full px-3 py-3 border border-gray-300 rounded-lg text-center font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-2">CVV</label>
+                <input
+                  type="text"
+                  required
+                  maxLength="4"
+                  value={formData.cvv}
+                  onChange={(e) => setFormData({...formData, cvv: e.target.value.replace(/\D/g, '')})}
+                  className="w-full px-3 py-3 border border-gray-300 rounded-lg text-center font-mono"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={processing}
+              className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white py-4 rounded-lg font-semibold hover:from-blue-700 hover:to-indigo-700 disabled:opacity-50 flex items-center justify-center gap-2"
+            >
+              {processing ? (
+                <>
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  Traitement...
+                </>
+              ) : (
+                <>
+                  <Lock className="w-5 h-5" />
+                  Payer {formatMUR(linkData.amount)}
+                </>
+              )}
+            </button>
+
+            <div className="mt-4 flex justify-center">
+              <img src={VISA_MASTERCARD_LOGO} alt="Visa Mastercard" className="h-12 object-contain" />
+            </div>
+
+            <div className="flex items-center justify-center gap-2 text-sm text-gray-500">
+              <Shield className="w-4 h-4" />
+              <span>Powered by Visa - Paiement 100% sécurisé</span>
             </div>
           </form>
         </div>
@@ -683,7 +1227,7 @@ const PaymentPage = () => {
   );
 };
 
-// ===================== PAYMENT SUCCESS PAGE =====================
+// ===================== SUCCESS/CANCEL PAGES =====================
 
 const PaymentSuccess = () => {
   const [searchParams] = useSearchParams();
@@ -703,18 +1247,15 @@ const PaymentSuccess = () => {
         const response = await axios.post(`${API}/payments/capture/${token}`);
         if (response.data.success) {
           setStatus('success');
-          // Récupérer les détails de la transaction
           const txResponse = await axios.get(`${API}/payments/verify/${token}`);
           setTransaction(txResponse.data);
         } else {
           setStatus('failed');
         }
       } catch (err) {
-        console.error("Capture error:", err);
         setStatus('error');
       }
     };
-
     capturePayment();
   }, [searchParams]);
 
@@ -725,40 +1266,18 @@ const PaymentSuccess = () => {
           <>
             <Loader2 className="w-16 h-16 text-blue-600 animate-spin mx-auto mb-6" />
             <h2 className="text-2xl font-bold text-gray-900 mb-2">Traitement en cours...</h2>
-            <p className="text-gray-500">Veuillez patienter pendant que nous finalisons votre paiement.</p>
           </>
         )}
 
         {status === 'success' && (
           <>
-            <div className="w-20 h-20 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-6">
-              <CheckCircle className="w-10 h-10 text-green-600" />
-            </div>
+            <CheckCircle className="w-20 h-20 text-green-500 mx-auto mb-6" />
             <h2 className="text-2xl font-bold text-gray-900 mb-2">Paiement Réussi!</h2>
-            <p className="text-gray-500 mb-6">Votre transaction a été complétée avec succès.</p>
-            
             {transaction && (
-              <div className="bg-gray-50 rounded-lg p-4 mb-6 text-left">
-                <div className="flex justify-between py-2 border-b border-gray-200">
-                  <span className="text-gray-500">Montant</span>
-                  <span className="font-semibold">{transaction.amount?.toFixed(2)} {transaction.currency}</span>
-                </div>
-                <div className="flex justify-between py-2">
-                  <span className="text-gray-500">Référence</span>
-                  <span className="font-mono">{transaction.transaction_id?.substring(0, 8).toUpperCase()}</span>
-                </div>
-              </div>
+              <p className="text-xl font-semibold text-blue-600 mb-4">{formatMUR(transaction.amount)}</p>
             )}
-
-            <p className="text-sm text-gray-500 mb-6">
-              Un email de confirmation a été envoyé à votre adresse.
-            </p>
-            
-            <button
-              onClick={() => navigate('/')}
-              className="w-full bg-blue-600 text-white py-3 rounded-lg font-semibold hover:bg-blue-700 transition-colors"
-              data-testid="back-to-dashboard-success-btn"
-            >
+            <p className="text-gray-500 mb-6">Un email de confirmation a été envoyé.</p>
+            <button onClick={() => navigate('/')} className="w-full bg-blue-600 text-white py-3 rounded-lg">
               Retour au Dashboard
             </button>
           </>
@@ -766,27 +1285,13 @@ const PaymentSuccess = () => {
 
         {(status === 'failed' || status === 'error') && (
           <>
-            <div className="w-20 h-20 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-6">
-              <XCircle className="w-10 h-10 text-red-600" />
-            </div>
+            <XCircle className="w-20 h-20 text-red-500 mx-auto mb-6" />
             <h2 className="text-2xl font-bold text-gray-900 mb-2">Paiement Échoué</h2>
-            <p className="text-gray-500 mb-6">
-              {status === 'error' ? "Une erreur s'est produite lors du traitement." : "Le paiement n'a pas pu être complété."}
-            </p>
-            
-            <div className="flex gap-3">
-              <button
-                onClick={() => navigate('/payment')}
-                className="flex-1 bg-blue-600 text-white py-3 rounded-lg font-semibold hover:bg-blue-700 transition-colors"
-                data-testid="retry-payment-btn"
-              >
+            <div className="flex gap-3 mt-6">
+              <button onClick={() => navigate('/payment')} className="flex-1 bg-blue-600 text-white py-3 rounded-lg">
                 Réessayer
               </button>
-              <button
-                onClick={() => navigate('/')}
-                className="flex-1 bg-gray-100 text-gray-700 py-3 rounded-lg font-semibold hover:bg-gray-200 transition-colors"
-                data-testid="back-to-dashboard-error-btn"
-              >
+              <button onClick={() => navigate('/')} className="flex-1 bg-gray-100 text-gray-700 py-3 rounded-lg">
                 Dashboard
               </button>
             </div>
@@ -797,33 +1302,19 @@ const PaymentSuccess = () => {
   );
 };
 
-// ===================== PAYMENT CANCEL PAGE =====================
-
 const PaymentCancel = () => {
   const navigate = useNavigate();
-
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-900 via-blue-800 to-indigo-900 flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl shadow-2xl p-8 max-w-md w-full text-center">
-        <div className="w-20 h-20 bg-yellow-100 rounded-full flex items-center justify-center mx-auto mb-6">
-          <AlertCircle className="w-10 h-10 text-yellow-600" />
-        </div>
+        <AlertCircle className="w-20 h-20 text-yellow-500 mx-auto mb-6" />
         <h2 className="text-2xl font-bold text-gray-900 mb-2">Paiement Annulé</h2>
-        <p className="text-gray-500 mb-6">Vous avez annulé le paiement. Aucun montant n'a été débité.</p>
-        
+        <p className="text-gray-500 mb-6">Aucun montant n'a été débité.</p>
         <div className="flex gap-3">
-          <button
-            onClick={() => navigate('/payment')}
-            className="flex-1 bg-blue-600 text-white py-3 rounded-lg font-semibold hover:bg-blue-700 transition-colors"
-            data-testid="retry-payment-cancel-btn"
-          >
+          <button onClick={() => navigate('/payment')} className="flex-1 bg-blue-600 text-white py-3 rounded-lg">
             Réessayer
           </button>
-          <button
-            onClick={() => navigate('/')}
-            className="flex-1 bg-gray-100 text-gray-700 py-3 rounded-lg font-semibold hover:bg-gray-200 transition-colors"
-            data-testid="back-to-dashboard-cancel-btn"
-          >
+          <button onClick={() => navigate('/')} className="flex-1 bg-gray-100 text-gray-700 py-3 rounded-lg">
             Dashboard
           </button>
         </div>
@@ -840,7 +1331,8 @@ function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<Dashboard />} />
-          <Route path="/payment" element={<PaymentPage />} />
+          <Route path="/payment" element={<CheckoutPage />} />
+          <Route path="/pay/:token" element={<PayByLinkPage />} />
           <Route path="/payment/success" element={<PaymentSuccess />} />
           <Route path="/payment/cancel" element={<PaymentCancel />} />
         </Routes>
