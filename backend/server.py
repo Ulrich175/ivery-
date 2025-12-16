@@ -61,13 +61,43 @@ logger = logging.getLogger(__name__)
 # ===================== MODELS =====================
 
 class PaymentCreate(BaseModel):
-    amount: float = Field(..., gt=0, description="Montant du paiement")
-    currency: str = Field(default="EUR", description="Devise")
+    amount: float = Field(..., gt=0, description="Montant du paiement en MUR")
+    currency: str = Field(default="MUR", description="Devise (MUR par défaut)")
     description: str = Field(..., description="Description du paiement")
     customer_email: EmailStr = Field(..., description="Email du client")
     customer_name: str = Field(..., description="Nom du client")
     return_url: str = Field(..., description="URL de retour après paiement")
     cancel_url: str = Field(..., description="URL d'annulation")
+
+class PaymentLinkCreate(BaseModel):
+    amount: float = Field(..., gt=0, description="Montant en MUR")
+    description: str = Field(..., description="Description du paiement")
+    customer_email: Optional[EmailStr] = Field(None, description="Email du client (optionnel)")
+    customer_name: Optional[str] = Field(None, description="Nom du client (optionnel)")
+    expires_in_hours: int = Field(default=24, description="Expiration en heures")
+
+class PaymentLink(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    token: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
+    amount: float
+    amount_usd: float = 0.0  # Montant converti en USD pour PayPal
+    currency: str = "MUR"
+    description: str
+    customer_email: Optional[str] = None
+    customer_name: Optional[str] = None
+    status: str = "active"  # active, used, expired
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    expires_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc) + timedelta(hours=24))
+    used_at: Optional[datetime] = None
+
+class CurrencyConversion(BaseModel):
+    from_currency: str
+    to_currency: str
+    amount: float
+    converted_amount: float
+    rate: float
 
 class Transaction(BaseModel):
     model_config = ConfigDict(extra="ignore")
