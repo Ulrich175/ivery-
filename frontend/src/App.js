@@ -210,12 +210,13 @@ const Dashboard = () => {
       {/* Sidebar */}
       <div className="fixed left-0 top-0 h-full w-64 bg-gradient-to-b from-blue-900 to-blue-800 text-white p-6">
         <div className="flex items-center gap-3 mb-10">
-          <div className="w-10 h-10 bg-white rounded-lg flex items-center justify-center">
-            <CreditCard className="w-6 h-6 text-blue-600" />
-          </div>
-          <div>
-            <h1 className="font-bold text-lg">{merchantName}</h1>
-            <p className="text-blue-200 text-xs">Portail de Paiement</p>
+          <div className="bg-white rounded-lg p-2">
+            <img 
+              src="https://customer-assets.emergentagent.com/job_cim-payment/artifacts/45xcu9az_Chrome1.jpg" 
+              alt="Chronopost" 
+              className="h-8 object-contain"
+              data-testid="sidebar-chronopost-logo"
+            />
           </div>
         </div>
         
