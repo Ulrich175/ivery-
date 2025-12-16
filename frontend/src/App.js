@@ -472,6 +472,10 @@ const Dashboard = () => {
   );
 };
 
+// ===================== IMAGES =====================
+const CHRONOPOST_LOGO = "https://customer-assets.emergentagent.com/job_cim-payment/artifacts/45xcu9az_Chrome1.jpg";
+const VISA_MASTERCARD_LOGO = "https://customer-assets.emergentagent.com/job_cim-payment/artifacts/9uwf0fvj_Visa1.jpg";
+
 // ===================== PAYMENT PAGE =====================
 
 const PaymentPage = () => {
@@ -544,13 +548,18 @@ const PaymentPage = () => {
 
         {/* Payment Card */}
         <div className="bg-white rounded-2xl shadow-2xl overflow-hidden">
-          {/* Header */}
+          {/* Header with Chronopost Logo */}
           <div className="bg-gradient-to-r from-blue-600 to-indigo-600 p-6 text-center">
-            <div className="w-16 h-16 bg-white/20 rounded-full flex items-center justify-center mx-auto mb-4">
-              <CreditCard className="w-8 h-8 text-white" />
+            <div className="bg-white rounded-xl p-3 inline-block mb-4">
+              <img 
+                src={CHRONOPOST_LOGO} 
+                alt="Chronopost" 
+                className="h-12 object-contain"
+                data-testid="chronopost-logo"
+              />
             </div>
             <h1 className="text-2xl font-bold text-white">{config?.merchant_name || 'Payment Portal'}</h1>
-            <p className="text-blue-100 mt-1">Paiement sécurisé par PayPal</p>
+            <p className="text-blue-100 mt-1">Paiement sécurisé par carte bancaire</p>
           </div>
 
           {/* Form */}
