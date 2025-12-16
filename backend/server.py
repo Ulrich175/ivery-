@@ -133,6 +133,68 @@ class DashboardStats(BaseModel):
     today_revenue: float
     today_transactions: int
 
+# ===================== CURRENCY CONVERSION =====================
+
+# Taux de conversion approximatifs (MUR = Roupie Mauricienne)
+# En production, utiliser une API de taux en temps réel
+EXCHANGE_RATES = {
+    "MUR_TO_USD": 0.022,  # 1 MUR = 0.022 USD (environ)
+    "MUR_TO_EUR": 0.020,  # 1 MUR = 0.020 EUR
+    "USD_TO_MUR": 45.5,   # 1 USD = 45.5 MUR
+    "EUR_TO_MUR": 50.0,   # 1 EUR = 50 MUR
+}
+
+async def get_exchange_rates():
+    """Récupérer les taux de change en temps réel (avec fallback)"""
+    try:
+        async with httpx.AsyncClient() as client:
+            # Utiliser une API gratuite pour les taux
+            response = await client.get(
+                "https://api.exchangerate-api.com/v4/latest/USD",
+                timeout=5.0
+            )
+            if response.status_code == 200:
+                data = response.json()
+                mur_rate = data.get("rates", {}).get("MUR", 45.5)
+                eur_rate = data.get("rates", {}).get("EUR", 0.92)
+                return {
+                    "USD_TO_MUR": mur_rate,
+                    "MUR_TO_USD": 1 / mur_rate,
+                    "EUR_TO_MUR": mur_rate / eur_rate,
+                    "MUR_TO_EUR": eur_rate / mur_rate,
+                }
+    except Exception as e:
+        logger.warning(f"Could not fetch exchange rates: {e}, using defaults")
+    return EXCHANGE_RATES
+
+async def convert_currency(amount: float, from_currency: str, to_currency: str) -> dict:
+    """Convertir un montant d'une devise à une autre"""
+    rates = await get_exchange_rates()
+    
+    if from_currency == to_currency:
+        return {"amount": amount, "converted_amount": amount, "rate": 1.0}
+    
+    rate_key = f"{from_currency}_TO_{to_currency}"
+    rate = rates.get(rate_key, 1.0)
+    
+    # Si pas de taux direct, passer par USD
+    if rate_key not in rates:
+        if from_currency == "MUR":
+            rate = rates.get("MUR_TO_USD", 0.022)
+            if to_currency == "EUR":
+                rate = rates.get("MUR_TO_EUR", 0.020)
+        elif to_currency == "MUR":
+            rate = rates.get(f"{from_currency}_TO_MUR", 45.5)
+    
+    converted = round(amount * rate, 2)
+    return {
+        "amount": amount,
+        "converted_amount": converted,
+        "rate": rate,
+        "from_currency": from_currency,
+        "to_currency": to_currency
+    }
+
 # ===================== PAYPAL FUNCTIONS =====================
 
 async def get_paypal_access_token() -> str:
