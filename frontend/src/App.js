@@ -658,9 +658,22 @@ const PaymentPage = () => {
               )}
             </button>
 
+            {/* Payment Security Badges */}
+            <div className="mt-6 pt-4 border-t border-gray-100">
+              <p className="text-xs text-gray-400 text-center mb-3">Moyens de paiement acceptés</p>
+              <div className="flex justify-center">
+                <img 
+                  src={VISA_MASTERCARD_LOGO} 
+                  alt="Visa Mastercard SecureCode" 
+                  className="h-16 object-contain"
+                  data-testid="visa-mastercard-logo"
+                />
+              </div>
+            </div>
+
             <div className="flex items-center justify-center gap-2 text-sm text-gray-500 mt-4">
               <Shield className="w-4 h-4" />
-              <span>Paiement sécurisé via PayPal</span>
+              <span>Paiement 100% sécurisé</span>
             </div>
           </form>
         </div>
