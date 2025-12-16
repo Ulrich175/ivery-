@@ -468,20 +468,25 @@ async def health_check():
 async def create_payment(payment: PaymentCreate, background_tasks: BackgroundTasks):
     """Créer un nouveau paiement et obtenir le lien PayPal"""
     try:
+        # Convertir MUR en USD pour PayPal
+        conversion = await convert_currency(payment.amount, "MUR", "USD")
+        amount_usd = conversion["converted_amount"]
+        
         # Créer la transaction en base
         transaction_id = str(uuid.uuid4())
         transaction = Transaction(
             id=transaction_id,
             amount=payment.amount,
-            currency=payment.currency,
+            amount_usd=amount_usd,
+            currency="MUR",
             description=payment.description,
             customer_email=payment.customer_email,
             customer_name=payment.customer_name,
             status="pending"
         )
         
-        # Créer la commande PayPal
-        paypal_order = await create_paypal_order(payment, transaction_id)
+        # Créer la commande PayPal (en USD)
+        paypal_order = await create_paypal_order(payment, transaction_id, amount_usd)
         transaction.paypal_order_id = paypal_order["id"]
         
         # Sauvegarder en base
@@ -500,14 +505,17 @@ async def create_payment(payment: PaymentCreate, background_tasks: BackgroundTas
                 approval_url = link["href"]
                 break
         
-        logger.info(f"Payment created: {transaction_id}, PayPal Order: {paypal_order['id']}")
+        logger.info(f"Payment created: {transaction_id}, PayPal Order: {paypal_order['id']}, Amount: {payment.amount} MUR = {amount_usd} USD")
         
         return {
             "success": True,
             "transaction_id": transaction_id,
             "paypal_order_id": paypal_order["id"],
             "approval_url": approval_url,
-            "status": "pending"
+            "status": "pending",
+            "amount_mur": payment.amount,
+            "amount_usd": amount_usd,
+            "exchange_rate": conversion["rate"]
         }
         
     except HTTPException:
